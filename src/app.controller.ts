@@ -1,60 +1,144 @@
-import { Body, Controller, Post } from '@nestjs/common';
-import { MessagePattern, Payload } from '@nestjs/microservices';
-import { KafkaService } from './kafka.service';
-import { MessageStoreService } from './message-store.service';
-import { KafkaRetryService } from './kafka-retry.service';
+import {
+  Body,
+  Controller,
+  Get,
+  Post,
+  Patch,
+  Delete,
+  Param,
+  BadRequestException,
+} from '@nestjs/common';
+
+import {
+  EventPattern,
+  Payload,
+  Ctx,
+  KafkaContext,
+} from '@nestjs/microservices';
+
+import { KafkaService } from './kafka/kafka.service';
+import { KafkaAdminService } from './kafka/kafka-admin.service';
 
 @Controller()
 export class AppController {
   constructor(
     private readonly kafkaService: KafkaService,
-    private readonly retryService: KafkaRetryService,
-    private readonly store: MessageStoreService,
+    private readonly kafkaAdminService: KafkaAdminService,
   ) {}
+
+  // =====================================
+  // PRODUCER
+  // =====================================
 
   @Post('publish')
   async publish(@Body() body: { topic: string; message: any }) {
-    await this.kafkaService.publish(body.topic, body.message);
-    const allMessages = this.store.getAll();
-    console.log('Published message list:', JSON.stringify(allMessages));
-
-    return { ok: true };
-  }
-
-  @MessagePattern('test-topic')
-  async handleTestTopic(@Payload() payload: any) {
-    const received = payload?.value ?? payload;
-    try {
-      console.log('Processing test-topic:', received);
-
-      // ❌ Simulate business failure
-      if (received?.shouldFail) {
-        throw new Error('Simulated failure');
-      }
-
-      this.store.add(received);
-      console.log('Message processed successfully');
-    } catch (err) {
-      const retryCount = received.__retryCount || 0;
-
-      if (retryCount >= 3) {
-        await this.retryService.sendToDLQ(received, err, 'test-topic');
-      } else {
-        await this.retryService.handleFailure(received, err, 'test-topic');
-      }
+    if (!body.topic || body.message === undefined) {
+      throw new BadRequestException('Topic and message are required');
     }
+
+    await this.kafkaService.produce(body.topic, body.message);
+
+    return {
+      success: true,
+      message: 'Message published successfully',
+    };
   }
 
-  @MessagePattern('test-topic.retry')
-  async handleRetry(@Payload() payload: any) {
-    const received = payload?.value ?? payload;
+  // =====================================
+  // CONSUMER
+  // =====================================
 
-    console.log(
-      `Retry attempt #${received.__retryCount} for message`,
-      received,
+  @EventPattern('test-topic')
+  handleMessage(@Payload() message: any, @Ctx() context: KafkaContext) {
+    console.log({
+      group: process.env.CONSUMER_GROUP,
+      processId: process.pid,
+      topic: context.getTopic(),
+      partition: context.getPartition(),
+      message,
+    });
+  }
+
+  // =====================================
+  // KAFKA ADMIN
+  // =====================================
+
+  // CREATE TOPIC
+
+  @Post('topics')
+  async createTopic(
+    @Body()
+    body: {
+      topic: string;
+      partitions: number;
+      replicationFactor?: number;
+    },
+  ) {
+    if (
+      !body.topic ||
+      !Number.isInteger(body.partitions) ||
+      body.partitions < 1
+    ) {
+      throw new BadRequestException('Invalid topic or partitions');
+    }
+
+    const result = await this.kafkaAdminService.createTopic(
+      body.topic,
+      body.partitions,
+      body.replicationFactor ?? 1,
     );
 
-    // Re-run the same main handler logic:
-    return this.handleTestTopic(received);
+    return {
+      success: result,
+      message: result ? 'Topic created successfully' : 'Topic already exists',
+    };
+  }
+
+  // GET ALL TOPICS
+
+  @Get('topics')
+  async getTopics() {
+    return this.kafkaAdminService.getTopics();
+  }
+
+  // GET TOPIC DETAILS
+
+  @Get('topics/:topic')
+  async getTopicDetails(@Param('topic') topic: string) {
+    return this.kafkaAdminService.getTopicDetails(topic);
+  }
+
+  // INCREASE PARTITIONS
+
+  @Patch('topics/:topic/partitions')
+  async increasePartitions(
+    @Param('topic') topic: string,
+    @Body() body: { count: number },
+  ) {
+    if (!Number.isInteger(body.count) || body.count < 1) {
+      throw new BadRequestException('Invalid partition count');
+    }
+
+    const result = await this.kafkaAdminService.increasePartitions(
+      topic,
+      body.count,
+    );
+
+    return {
+      success: result,
+      message: 'Partitions updated successfully',
+    };
+  }
+
+  // DELETE TOPIC
+
+  @Delete('topics/:topic')
+  async deleteTopic(@Param('topic') topic: string) {
+    await this.kafkaAdminService.deleteTopic(topic);
+
+    return {
+      success: true,
+      message: 'Topic deleted successfully',
+    };
   }
 }

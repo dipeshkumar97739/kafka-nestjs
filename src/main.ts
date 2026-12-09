@@ -1,27 +1,41 @@
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module';
+
 import { KafkaOptions, Transport } from '@nestjs/microservices';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
 
-  const kafkaOptions: KafkaOptions = {
-    transport: Transport.KAFKA,
-    options: {
-      client: {
-        brokers: [process.env.KAFKA_BROKER || 'localhost:9092'],
-      },
-      consumer: {
-        groupId: process.env.CONSUMER_GROUP || 'nestjs-consumer-group-microservice',
-      },
-    },
-  };
+  const mode = process.env.APP_MODE || 'api';
 
-  // Connect a microservice to enable @MessagePattern handlers
-  app.connectMicroservice(kafkaOptions);
+  if (mode === 'api') {
+    // API mode: HTTP server + Kafka producer
+    await app.listen(3000);
+    console.log('API running on http://localhost:3000');
+    return;
+  }
 
-  await app.startAllMicroservices();
-  await app.listen(3000);
-  console.log('HTTP server listening on 3000');
+  if (mode === 'worker') {
+    // Worker mode: Kafka consumer only
+    const kafkaOptions: KafkaOptions = {
+      transport: Transport.KAFKA,
+      options: {
+        client: {
+          clientId: `consumer-${process.env.CONSUMER_GROUP}`,
+          brokers: ['localhost:9092'],
+        },
+        consumer: {
+          groupId: process.env.CONSUMER_GROUP || 'group-1',
+        },
+      },
+    };
+
+    app.connectMicroservice(kafkaOptions);
+
+    await app.startAllMicroservices();
+
+    console.log(`Kafka worker started: ${process.env.CONSUMER_GROUP}`);
+  }
 }
+
 bootstrap();
